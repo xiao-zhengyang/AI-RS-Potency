@@ -12,7 +12,7 @@ DAYS = "Days"
 def ptext(p):
     if not np.isfinite(p):
         return "—"
-    if p < 0.0005:
+    if p < 0.001:
         return "<0.001"
     if abs(p - 0.05) < 0.0005 and p != 0.05:
         return ("<" if p < 0.05 else ">") + "0.050"

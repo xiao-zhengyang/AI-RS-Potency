@@ -123,7 +123,7 @@ def fit(a, xl, yl):
     ax.text(
         1.03,
         0.70,
-        f"S         {r['s']:.5g}\nR-Sq      {r['r2']:.1%}\nR-Sq(adj) {max(0, r['adj']):.1%}",
+        f"S         {r['s']:.5g}\nR-Sq      {r['r2']:.1%}\nR-Sq(adj) {r['adj']:.1%}",
         transform=ax.transAxes,
         va="top",
         fontsize=9,
@@ -138,6 +138,10 @@ def control(c, xl, yl):
     t = np.arange(c["n"])
     ax.plot(t, c["y"], "o-", color=BLUE, markersize=4, lw=0.9)
     for k, label in [("hi", "UCL"), ("mean", "X̄"), ("lo", "LCL")]:
+        if c["sd"] == 0:
+            if k != "mean":
+                continue
+            label = "LCL = Mean = UCL"
         ax.axhline(c[k], color=GREEN if k == "mean" else RED, lw=1.05, zorder=1)
         ax.text(
             1.01,

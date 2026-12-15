@@ -8,7 +8,7 @@ from PySide6 import QtWidgets as W
 from PySide6.QtCore import QStandardPaths, Qt
 from PySide6.QtGui import QColor
 
-from . import VERSION, analysis, data, plots, report
+from . import VERSION, analysis, data, plots, project, report
 from .widgets import STYLE, Mapping, Viewer, bar, button, combo, group, label, line
 
 
@@ -43,8 +43,10 @@ class Window(W.QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("AI-RS-Potency")
-        self.resize(1370, 865)
-        self.setMinimumSize(1040, 680)
+        # Keep the action strip visible on notebook screens with display scaling.
+        space = W.QApplication.primaryScreen().availableGeometry()
+        self.setMinimumSize(min(1000, space.width()), min(630, space.height() - 40))
+        self.resize(min(1430, space.width()), min(930, space.height() - 40))
         self.db = (
             Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
             / "projects.sqlite3"
@@ -73,6 +75,10 @@ class Window(W.QMainWindow):
         title.setWordWrap(False)
         head.addWidget(title)
         head.addWidget(label("活性 RS 再评估", "tag"))
+        self.context = label("", "context")
+        self.context.setMaximumWidth(355)
+        self.context.setMaximumHeight(36)
+        head.addWidget(self.context)
         head.addStretch()
         for t, f in [
             ("新建", self.reset),
@@ -87,11 +93,15 @@ class Window(W.QMainWindow):
         self.split.setChildrenCollapsible(False)
         l.addWidget(self.split, 1)
         self.tabs = W.QTabWidget()
-        self.tabs.setMinimumWidth(462)
+        self.tabs.setMinimumWidth(448)
+        self.tabs.tabBar().setExpanding(True)
+        self.tabs.setUsesScrollButtons(False)
         self.split.addWidget(self.tabs)
         self.right = W.QStackedWidget()
         self.split.addWidget(self.right)
-        self.split.setSizes([490, 820])
+        self.split.setSizes([476, 890])
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
         self.make_input()
         self.make_config()
         self.make_options()
@@ -105,7 +115,7 @@ class Window(W.QMainWindow):
         self.lot.currentIndexChanged.connect(self.select_target)
         self.target.currentIndexChanged.connect(self.target_changed)
         for w in [self.origin, self.end, self.prev, self.unit]:
-            w.textEdited.connect(self.invalidate)
+            w.textChanged.connect(self.invalidate)
         self.platform.currentIndexChanged.connect(self.invalidate)
         self.statusBar().addPermanentWidget(label("离线计算    v" + VERSION))
         self.refresh()
@@ -121,7 +131,15 @@ class Window(W.QMainWindow):
         layout.setContentsMargins(14, 13, 14, 14)
         layout.setSpacing(10)
         scroll.setWidget(w)
-        self.tabs.addTab(scroll, t)
+        box = W.QWidget()
+        outer = W.QVBoxLayout(box)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(scroll, 1)
+        self.footer = W.QHBoxLayout()
+        self.footer.setContentsMargins(14, 9, 14, 12)
+        outer.addLayout(self.footer)
+        self.tabs.addTab(box, t)
         return layout
 
     def pane(self):
@@ -164,14 +182,14 @@ class Window(W.QMainWindow):
         g.addWidget(
             bar(
                 button("标记排除", self.exclude),
-                button("导出底表", self.export_xlsx),
+                button("导出完整底表", self.export_xlsx),
                 button("加载演示", self.demo),
             )
         )
         self.validate_label = label("")
         g.addWidget(self.validate_label)
         l.addStretch()
-        l.addWidget(button("校验底表并选择项目", self.accept_data, True))
+        self.footer.addWidget(button("校验底表并选择项目", self.accept_data, True))
 
     def make_config(self):
         l = self.page("2  项目")
@@ -214,18 +232,19 @@ class Window(W.QMainWindow):
         for w in [self.protocol, self.zh, self.en]:
             g.addWidget(w)
         l.addStretch()
-        l.addWidget(button("确认项目，设置各靶点", lambda: self.tabs.setCurrentIndex(2), True))
+        self.footer.addWidget(
+            button("确认项目，设置各靶点", lambda: self.tabs.setCurrentIndex(2), True)
+        )
 
     def make_options(self):
         l = self.page("3  确认")
         self.target = combo()
-        l.addWidget(label("按 AMP 与靶点设置", "section"))
-        l.addWidget(self.target)
-        self.counts = label("")
+        l.addWidget(bar(label("方法 / 靶点", "section"), self.target))
+        self.counts = label("", "tag")
         l.addWidget(self.counts)
         g = group(l, "候选因子")
         self.factors = W.QListWidget()
-        self.factors.setFixedHeight(144)
+        self.factors.setFixedHeight(142)
         g.addWidget(self.factors)
         self.factors.itemChanged.connect(self.invalidate)
         self.child = combo()
@@ -262,8 +281,8 @@ class Window(W.QMainWindow):
         for w in [self.confidence, self.coverage]:
             w.valueChanged.connect(self.invalidate)
         for w in [self.runs, self.reason]:
-            w.textEdited.connect(self.invalidate)
-        l.addWidget(button("一键分析本批号全部靶点", self.analyze, True))
+            w.textChanged.connect(self.invalidate)
+        self.footer.addWidget(button("一键分析本批号全部靶点", self.analyze, True))
         l.addStretch()
 
     def make_analysis(self):
@@ -277,11 +296,12 @@ class Window(W.QMainWindow):
         self.model = combo()
         g.addWidget(self.model)
         self.model.currentIndexChanged.connect(self.change_model)
-        self.metrics = label("")
+        self.metrics = label("", "metrics")
+        self.metrics.setTextFormat(Qt.RichText)
         g.addWidget(self.metrics)
         g = group(l, "点选预览，勾选纳入报告")
         self.selection = W.QListWidget()
-        self.selection.setMinimumHeight(188)
+        self.selection.setMinimumHeight(202)
         self.selection.currentRowChanged.connect(self.show_pic)
         self.selection.itemChanged.connect(self.update_review)
         g.addWidget(self.selection)
@@ -292,12 +312,12 @@ class Window(W.QMainWindow):
                 button("取消全选", lambda: self.check_all(False)),
             )
         )
-        self.notes = label("")
+        self.notes = label("", "notice")
         l.addWidget(self.notes)
-        self.discussion = multi("可填写本靶点的选择依据和中英文解释")
+        self.discussion = multi("可填写本靶点的选择依据和中英文解释", 66)
         self.discussion.textChanged.connect(self.update_review)
         l.addWidget(self.discussion)
-        l.addWidget(button("进入报告审核", lambda: self.tabs.setCurrentIndex(4), True))
+        self.footer.addWidget(button("进入报告审核", lambda: self.tabs.setCurrentIndex(4), True))
         l.addStretch()
 
     def make_report(self):
@@ -310,25 +330,24 @@ class Window(W.QMainWindow):
             self.base.append(b)
             if i % 2:
                 g.addWidget(bar(self.base[i - 1], b))
-        self.included = label("")
+        self.included = label("", "tag")
         g.addWidget(self.included)
         g = group(l, "分析员结论")
         g.addWidget(
             label(
-                "手动填写，或选择以下语句逐条插入并修改。请核对各靶点适用性，程序不会判断标准品能否继续使用。"
+                "按各靶点已选图表生成双语草稿，也可手写或组合修改。是否继续使用标准品由审核人判断。"
             )
         )
-        self.template = combo([t[0] for t in report.TEMPLATES])
+        self.template = combo(report.TEMPLATES)
         g.addWidget(bar(self.template, button("追加中英文", self.add_phrase)))
-        self.conclusion = multi("请输入人工审核后的结论。", 150)
+        self.conclusion = multi("请输入人工审核后的结论。", 208)
         g.addWidget(self.conclusion)
         self.approved = W.QCheckBox("已核对数据、统计方案、图表及结论")
         l.addWidget(self.approved)
         self.approved.setEnabled(False)
-        l.addWidget(
-            bar(button("更新预览", self.preview), button("生成 Word", self.export_word, True))
-        )
-        l.addWidget(button("保存图表与分析记录", self.export_bundle))
+        self.footer.addWidget(button("更新预览", self.preview))
+        self.footer.addWidget(button("生成 Word", self.export_word, True), 1)
+        l.addWidget(button("导出本批号分析包", self.export_bundle))
         l.addStretch()
         for b in self.base:
             b.toggled.connect(self.unapprove)
@@ -341,6 +360,9 @@ class Window(W.QMainWindow):
         self.data_title = label("数据预览", "section")
         l.addWidget(self.data_title)
         self.grid_stack = W.QStackedWidget()
+        self.scope = label("", "scope")
+        l.addWidget(self.scope)
+        self.scope.hide()
         l.addWidget(self.grid_stack)
         empty = W.QFrame()
         v = W.QVBoxLayout(empty)
@@ -362,6 +384,10 @@ class Window(W.QMainWindow):
         self.grid_stack.addWidget(empty)
         self.table = W.QTableWidget()
         self.table.setAlternatingRowColors(True)
+        self.table.horizontalHeader().setSectionsMovable(True)
+        self.table.setHorizontalScrollMode(W.QAbstractItemView.ScrollPerPixel)
+        self.table.verticalHeader().setDefaultSectionSize(33)
+        self.table.setWordWrap(False)
         self.table.setSelectionBehavior(W.QAbstractItemView.SelectItems)
         self.grid_stack.addWidget(self.table)
         l = self.pane()
@@ -369,6 +395,9 @@ class Window(W.QMainWindow):
         self.variant = combo()
         self.variant.currentIndexChanged.connect(self.change_image)
         l.addWidget(bar(self.pic_name, None, self.variant))
+        self.kpis = label("", "scope")
+        self.kpis.hide()
+        l.addWidget(self.kpis)
         self.viewer = Viewer()
         l.addWidget(self.viewer, 1)
         l.addWidget(
@@ -378,15 +407,20 @@ class Window(W.QMainWindow):
                 button("复制图片", lambda: W.QApplication.clipboard().setPixmap(self.viewer.pic)),
                 button("另存为", self.viewer.save),
                 None,
-                button("保存全部", self.export_bundle),
+                button("导出本批号分析包", self.export_bundle),
             )
         )
         self.details = W.QTextBrowser()
-        self.details.setMaximumHeight(165)
+        self.details.setMaximumHeight(124)
+        self.details.setObjectName("details")
         l.addWidget(self.details)
         l = self.pane()
-        l.addWidget(label("报告内容预览    /    分页以 Word 为准", "section"))
+        lead = label("内容预览    ·    分页以 Word 为准")
+        lead.setWordWrap(False)
+        l.addWidget(bar(label("活性再评估报告", "section"), None, lead))
         self.html = W.QTextBrowser()
+        self.html.setObjectName("paper")
+        self.html.document().setDocumentMargin(19)
         self.html.setOpenLinks(False)
         l.addWidget(self.html)
 
@@ -416,6 +450,7 @@ class Window(W.QMainWindow):
         self.variant.hide()
         self.busy = False
         self.pic_name.setText("图表预览")
+        self.kpis.hide()
         self.conclusion.clear()
         self.viewer.img.clear()
         self.viewer.pic = self.viewer.pic.__class__()
@@ -434,6 +469,8 @@ class Window(W.QMainWindow):
             else W.QAbstractItemView.NoEditTriggers
         )
         self.filter_grid()
+        if i == 2:
+            self.show_count()
         if i == 4:
             self.preview()
 
@@ -441,15 +478,75 @@ class Window(W.QMainWindow):
         page = self.tabs.currentIndex()
         if page >= 3:
             return
-        n = 0
+        self.scope.setVisible(page > 0 and bool(self.groups))
+        preferred = (
+            [
+                "Date",
+                "RS EC50",
+                "AC EC50",
+                "Analyst",
+                "Test Purpose",
+                "Run ID",
+                "Plate ID",
+                "Antigen Lot",
+                "Detecting Ab Lot",
+            ]
+            if page == 2
+            else ["Project", "RS Lot", "AMP", "Target", "Date", "RS EC50", "AC EC50", "Analyst"]
+        )
+        header = self.table.horizontalHeader()
+        for pos, col in enumerate(dict.fromkeys(preferred + self.cols)):
+            header.moveSection(header.visualIndex(self.cols.index(col)), pos)
+        self.table.horizontalScrollBar().setValue(0)
+        end = None
+        if page == 2 and self.end.text().strip():
+            try:
+                end = data.iso(self.end.text()).isoformat()
+            except ValueError:
+                pass
+        shown = []
         for j, r in enumerate(self.rows):
-            k = (r.get("Project"), r.get("RS Lot"), r.get("AMP"), r.get("Target", ""))
-            show = page == 0 or (
-                not r.get("Exclude") and (k == self.key if page == 2 else k[:2] == self.pair())
+            k = tuple(r.get(x, "") for x in ("Project", "RS Lot", "AMP", "Target"))
+            visible = (
+                page == 0
+                or bool(self.groups)
+                and not r.get("Exclude")
+                and (
+                    k == self.key and (not end or r.get("Date", "") <= end)
+                    if page == 2
+                    else k[:2] == self.pair()
+                )
             )
-            self.table.setRowHidden(j, not show)
-            n += show
-        self.data_title.setText(f"底表预览     {n} 行" + ("    只读" if page else ""))
+            self.table.setRowHidden(j, not visible)
+            if visible:
+                shown.append(r)
+        self.data_title.setText(f"底表预览     {len(shown)} 行" + ("    ·    只读" if page else ""))
+        if shown and page:
+            c = data.counts(shown)
+            dates = [r["Date"] for r in shown]
+            self.scope.setText(
+                f"{min(dates)}   至   {max(dates)}       |       {c['days']} 个检测日期       |       {c['plates']} 块板       |       {c['n']} 个 EC50 值"
+            )
+        else:
+            self.scope.clear()
+
+    def show_count(self):
+        if not self.key:
+            return
+        rows = self.groups[self.key]
+        try:
+            cutoff = (
+                data.iso(self.end.text()).isoformat() if self.end.text().strip() else rows[-1]["Date"]
+            )
+            prev = data.iso(self.prev.text()).isoformat() if self.prev.text().strip() else ""
+        except ValueError as exc:
+            self.counts.setText(str(exc))
+            return
+        cur = data.counts([r for r in rows if r["Date"] <= cutoff])
+        new = data.counts([r for r in rows if prev < r["Date"] <= cutoff])
+        self.counts.setText(
+            f"截至 {cutoff}    ·    全期 {cur['runs']} 次检测（{cur['by']}）\n本周期 {new['n']} 个值，{new['plates']} 块板，{new['runs']} 次检测（修订前）"
+        )
 
     def refresh(self):
         self.busy = True
@@ -463,6 +560,9 @@ class Window(W.QMainWindow):
         for i, r in enumerate(self.rows):
             for j, k in enumerate(self.cols):
                 item = W.QTableWidgetItem(r.get(k, ""))
+                item.setToolTip(r.get(k, ""))
+                if k not in ["Source", "Exclude", "Test Purpose"]:
+                    item.setTextAlignment(Qt.AlignCenter)
                 if k == "Source":
                     item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 if r.get("Exclude"):
@@ -471,6 +571,9 @@ class Window(W.QMainWindow):
                     item.setBackground(QColor("#ffedcb"))
                 self.table.setItem(i, j, item)
         self.table.resizeColumnsToContents()
+        for j, col in enumerate(self.cols):
+            self.table.setColumnWidth(j, min(240, max(self.table.columnWidth(j) + 6, 80)))
+        self.table.setTextElideMode(Qt.ElideRight)
         self.table.setUpdatesEnabled(True)
         self.busy = False
         self.grid_stack.setCurrentIndex(int(bool(self.rows)))
@@ -503,6 +606,7 @@ class Window(W.QMainWindow):
         self.key = None
         self.cfg = {}
         self.info.clear()
+        self.context.clear()
         self.counts.clear()
         self.busy = True
         self.project.clear()
@@ -583,11 +687,15 @@ class Window(W.QMainWindow):
         )[0]
         if path:
             try:
-                data.workbook(path, [] if blank else self.rows)
+                with project.atomic_file(path) as temp:
+                    data.workbook(temp, [] if blank else self.rows)
             except Exception as e:
                 self.warning(e)
 
     def accept_data(self, saved=None):
+        if self.groups and not saved:
+            self.tabs.setCurrentIndex(1)
+            return
         try:
             data.validate(self.rows)
             dup = data.duplicate_indices(self.rows)
@@ -646,6 +754,7 @@ class Window(W.QMainWindow):
             self.target.addItem(rowname(k), k)
             rows.extend(self.groups[k])
         self.info.setText(f"{len(self.keys())} 个方法 / 靶点   {len(rows)} 块板")
+        self.context.setText("  /  ".join(self.pair()))
         org = set(r["Aliquot Date"] for r in rows if r.get("Aliquot Date"))
         self.origin.setText(org.pop() if len(org) == 1 else "")
         self.prev.clear()
@@ -665,7 +774,7 @@ class Window(W.QMainWindow):
         ]
         nest = (
             [self.child.currentText(), self.parent_factor.currentText()]
-            if self.child.currentIndex() > 0
+            if self.child.currentIndex() > 0 or self.parent_factor.currentIndex() > 0
             else None
         )
         self.cfg[ident(self.key)] = dict(
@@ -692,10 +801,7 @@ class Window(W.QMainWindow):
         self.busy = True
         rows = self.groups[self.key]
         o = self.cfg.get(ident(self.key), {})
-        c = data.counts(rows)
-        self.counts.setText(
-            f"底表全期共 {c['n']} 个值，{c['plates']} 块板，{c['runs']} 次检测（{c['by']}），{c['days']} 个检测日期。"
-        )
+        self.show_count()
         self.factors.clear()
         for w in [self.child, self.parent_factor]:
             w.clear()
@@ -752,10 +858,16 @@ class Window(W.QMainWindow):
         if stored is None:
             stored = {ident(k): v for k, v in self.reviews.items()}
         try:
+            if not m["end"]:
+                m["end"] = max(r["Date"] for k in self.keys() for r in self.groups[k])
+            if not m["assay"]:
+                raise ValueError("请填写活性方法")
             if not m["unit"]:
                 raise ValueError("请填写 EC50 单位")
             for key in self.keys():
                 opt = dict(m, **self.cfg.get(ident(key), {}))
+                if opt.get("nest") and "不指定" in opt["nest"]:
+                    raise ValueError("请同时指定内外两个嵌套因子。")
                 if opt.get("runs"):
                     if not opt["runs"].isdecimal() or int(opt["runs"]) < 1 or not opt["reason"]:
                         raise ValueError("请填写检测次数（正整数）以及修订说明")
@@ -778,6 +890,8 @@ class Window(W.QMainWindow):
                             selected=[k for k in old["selected"] if k in a.available],
                             discussion=old["discussion"],
                         )
+            if len({a.origin for a in results.values()}) > 1:
+                raise ValueError("同一 RS 批号在不同靶点的分装日期不一致，请核查底表。")
             self.results = results
             self.reviews = reviews
             self.cache = {}
@@ -816,29 +930,46 @@ class Window(W.QMainWindow):
         self.discussion.setPlainText(r["discussion"])
         self.busy = False
         self.summary()
-        self.selection.setCurrentRow(0)
+        rec = a.recommend(r["model"])[0]
+        focus = next(
+            (
+                i
+                for i, code in enumerate(a.available)
+                if code in rec and code not in ["stats", "newstats"]
+            ),
+            0,
+        )
+        self.selection.setCurrentRow(focus)
 
     def summary(self):
         k = self.active()
         a = self.results[k]
         model = self.reviews[k]["model"]
         sel, msg = a.recommend(model)
-        self.reco.setText(
-            msg + "\n建议模块  " + "、".join(analysis.CHARTS[s] for s in sel if s in a.available)
-        )
+        self.reco.setToolTip("、".join(analysis.CHARTS[s] for s in sel))
+        self.reco.setText(msg + f"\n推荐 {len(sel)} 项图表，可按建议勾选后调整。")
         lines = []
         for name, m in [("线性回归", a.reg), *a.models.items()]:
             if m:
-                lines.append(
-                    f"{name}    {report.prob(m['p'])}    R² {m['r2']:.1%}    调整 {m['adj']:.1%}"
-                )
-        if model and any(
-            r[0] == "Lack-of-Fit" and r[-1] is not None and r[-1] < 0.05
-            for r in a.models[model]["table"]
-        ):
-            lines.append("所选模型失拟检验显著，请核查分组、非线性与板内重复。")
-        self.metrics.setText("\n".join(lines) or "可查看控制图")
+                from html import escape
+
+                fields = [
+                    escape(name),
+                    escape(report.prob(m["p"])),
+                    f"{m['r2']:.1%}",
+                    f"{m['adj']:.1%}",
+                ]
+                lines.append("<tr>" + "".join("<td>" + t + "</td>" for t in fields) + "</tr>")
+        header = '<table width="100%" cellspacing="2" cellpadding="0"><tr style="color:#57728b"><td>模型</td><td>天数项</td><td>R²</td><td>调整 R²</td></tr>'
+        metrics = header + "".join(lines) + "</table>" if lines else "未拟合线性模型"
+        if a.lack_of_fit(model):
+            metrics += "<p>失拟检验显著，请复核模型适用性。</p>"
+        self.metrics.setText(metrics)
         self.notes.setText("\n".join(a.notes))
+        self.kpis.setText(
+            f"{a.rows[0]['Date']}   至   {a.rows[-1]['Date']}      |      {a.count['n']} 个 EC50 值      |      {a.count['plates']} 块板      |      本周期 {a.fresh['n']} 个值"
+        )
+        self.kpis.show()
         self.notes.setVisible(bool(a.notes))
         c = a.count
         info = [
@@ -873,8 +1004,11 @@ class Window(W.QMainWindow):
         if self.busy or k not in self.reviews:
             return
         items = [self.selection.item(i) for i in range(self.selection.count())]
+        selected = [it.data(Qt.UserRole) for it in items if checked(it)]
+        if selected != self.reviews[k]["selected"]:
+            self.changed_selection()
         self.reviews[k].update(
-            selected=[it.data(Qt.UserRole) for it in items if checked(it)],
+            selected=selected,
             discussion=self.discussion.toPlainText().strip(),
         )
         self.unapprove()
@@ -883,6 +1017,7 @@ class Window(W.QMainWindow):
         k = self.active()
         if self.busy or k not in self.results:
             return
+        self.changed_selection()
         self.reviews[k]["model"] = self.model.currentText()
         self.unapprove()
         self.summary()
@@ -929,14 +1064,53 @@ class Window(W.QMainWindow):
         if not it or k not in self.results:
             return
         try:
+            self.viewer.img.clear()
+            self.viewer.pic = self.viewer.pic.__class__()
             self.viewer.raw = self.images(k, it.data(Qt.UserRole))[self.variant.currentIndex()]
             self.viewer.load(self.viewer.raw)
+            find = {
+                "ti": "根据截至",
+                "newchart": "新增控制图",
+                "newstats": "新增控制图",
+                "chart": "全期控制图",
+                "stats": "全期控制图",
+            }
+            scroll = self.details.verticalScrollBar()
+            cursor = self.details.document().find(find.get(it.data(Qt.UserRole), "EC50 数量"))
+            if not cursor.isNull():
+                cursor.clearSelection()
+                self.details.setTextCursor(cursor)
+            if it.data(Qt.UserRole) in find:
+                scroll.setValue(max(0, scroll.value() + self.details.cursorRect().y() - 6))
+            else:
+                scroll.setValue(0)
         except Exception as e:
             self.warning(e)
 
     def add_phrase(self):
-        _, cn, en = report.TEMPLATES[self.template.currentIndex()]
-        self.conclusion.appendPlainText(cn + "\n" + en)
+        kind = self.template.currentIndex()
+        if kind == 5:
+            self.conclusion.appendPlainText(
+                "需进一步核查批次、人员和时间变化对结果的影响。\nThe effects of lot, analyst and time require further review."
+            )
+            return
+        chunks = [report.draft(a, self.reviews[k], kind) for k, a in self.results.items()]
+        draft = "\n\n".join(v for v in chunks if v)
+        if not draft:
+            return self.warning("请先在分析页勾选对应的图表。")
+        if draft in self.conclusion.toPlainText():
+            return self.statusBar().showMessage("当前草稿已包含这段文字。")
+        self.conclusion.appendPlainText(draft)
+        self.conclusion.moveCursor(self.conclusion.textCursor().MoveOperation.Start)
+
+    def changed_selection(self):
+        if not self.conclusion.toPlainText().strip():
+            return
+        self.conclusion.selectAll()
+        self.conclusion.insertPlainText("")
+        self.statusBar().showMessage(
+            "模型或图表已变更，已撤回旧结论。可以在结论框按 Ctrl+Z 取回原文并重新审核。"
+        )
 
     def content(self):
         items = [
@@ -955,6 +1129,9 @@ class Window(W.QMainWindow):
             self.included.setText("请先计算并审核结果。")
             self.html.clear()
             return
+        self.approved.setChecked(False)
+        self.approved.setEnabled(False)
+        self.html.clear()
         self.included.setText(
             "\n".join(
                 f"{rowname(k)}   已选 {len(r['selected'])} 项"
@@ -965,8 +1142,10 @@ class Window(W.QMainWindow):
         W.QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             self.html.setHtml(report.preview(self.content()))
-            self.approved.setEnabled(True)
-            if not self.approved.isChecked():
+            self.approved.setEnabled(all(r["selected"] for r in self.reviews.values()))
+            if not self.approved.isEnabled():
+                self.statusBar().showMessage("请返回分析页，为每个靶点勾选报告图表。")
+            else:
                 self.statusBar().showMessage("请审核预览和已选图表，确认后可导出 Word。")
         except Exception as e:
             self.warning(e)
@@ -985,7 +1164,8 @@ class Window(W.QMainWindow):
         p = W.QFileDialog.getSaveFileName(self, "独立报告", "RS-Potency.docx", "Word (*.docx)")[0]
         if p:
             try:
-                report.document(self.content()).save(p)
+                with project.atomic_file(p) as temp:
+                    report.document(self.content()).save(temp)
                 self.statusBar().showMessage("已保存 " + p)
             except Exception as e:
                 self.warning(e)
@@ -1003,6 +1183,19 @@ class Window(W.QMainWindow):
             **self.meta(),
         )
 
+    def export_state(self):
+        # Scope exports to exactly the rows used for this report. An exported
+        # snapshot starts a new history, without discarded raw or other-lot rows.
+        active = {id(r) for a in self.results.values() for r in a.rows}
+        rows = [r.copy() for r in self.rows if id(r) in active]
+        state = self.state()
+        state.update(
+            rows=rows,
+            original=[r.copy() for r in rows],
+            config={k: v for k, v in state["config"].items() if k in state["reviews"]},
+        )
+        return state
+
     def export_bundle(self):
         if not self.results:
             return self.warning("请先分析")
@@ -1013,9 +1206,10 @@ class Window(W.QMainWindow):
         try:
             dest = Path(p) / datetime.now().strftime("RS-%Y%m%d-%H%M%S-%f")
             dest.mkdir()
-            data.workbook(dest / "Input.xlsx", self.rows)
+            state = self.export_state()
+            data.workbook(dest / "Input.xlsx", state["rows"])
             (dest / "Project.json").write_text(
-                json.dumps(self.state(), ensure_ascii=False, indent=2), "utf-8"
+                json.dumps(state, ensure_ascii=False, indent=2), "utf-8"
             )
             for i, (k, a) in enumerate(self.results.items(), 1):
                 folder = dest / (str(i) + "_" + re.sub(r"[^\w-]", "_", rowname(k))[:70])
@@ -1027,7 +1221,15 @@ class Window(W.QMainWindow):
                     count=a.count,
                     recent=a.recent,
                     fresh=a.fresh,
-                    options=a.opt,
+                    options={
+                        **a.opt,
+                        **self.meta(),
+                        "end": a.opt["end"],
+                        "prev": a.opt["prev"],
+                        "origin": a.opt["origin"],
+                    },
+                    sources=[r["Source"] for r in a.rows],
+                    selection=self.reviews[k],
                     models=a.models,
                     notes=a.notes,
                     charts=a.charts,
@@ -1055,12 +1257,13 @@ class Window(W.QMainWindow):
         if not self.rows:
             return self.warning("请先导入数据")
         p = W.QFileDialog.getSaveFileName(
-            self, "保存并写入本机历史", "Project.json", "项目 (*.json)"
+            self, "保存完整工作区并写入本机历史", "Project.json", "项目 (*.json)"
         )[0]
         if p:
             try:
                 state = self.state()
-                Path(p).write_text(json.dumps(state, ensure_ascii=False, indent=2), "utf-8")
+                with project.atomic_file(p) as temp:
+                    temp.write_text(json.dumps(state, ensure_ascii=False, indent=2), "utf-8")
                 data.save_history(self.db, state)
                 self.dirty = False
                 self.statusBar().showMessage("已保存项目及历史快照")
@@ -1126,45 +1329,17 @@ class Window(W.QMainWindow):
         return True
 
     def restore(self, state):
-        if state.get("version") != VERSION or not isinstance(state.get("rows"), list):
-            raise ValueError("无法识别项目版本或底表")
-        if (
-            not isinstance(state.get("config"), dict)
-            or not isinstance(state.get("reviews"), dict)
-            or not all(
-                k in state
-                for k in (
-                    "project",
-                    "lot",
-                    "origin",
-                    "prev",
-                    "end",
-                    "unit",
-                    "assay",
-                    "protocol",
-                    "zh",
-                    "en",
-                    "platform",
-                    "conclusion",
-                    "base",
-                    "original",
-                )
-            )
-        ):
-            raise ValueError("项目缺少必要设置")
-        if not all(
-            isinstance(row, dict)
-            and set(data.CORE) <= set(row)
-            and all(isinstance(v, str) for v in row.values())
-            for row in state["rows"]
-        ):
-            raise ValueError("底表项目格式无效")
+        project.validate_snapshot(state)
         if not self.reset():
             return
         self.rows = state["rows"]
         self.init_rows = state["original"]
         self.cfg = state["config"]
         self.refresh()
+        if not state["project"]:
+            self.dirty = False
+            self.statusBar().showMessage("已恢复未校验的工作区，请核对底表。")
+            return
         self.accept_data(state)
         for k in ["origin", "prev", "end", "unit", "assay", "protocol", "zh", "en"]:
             getattr(self, k).setText(state[k])
@@ -1175,6 +1350,8 @@ class Window(W.QMainWindow):
         if state["reviews"] and self.groups:
             self.analyze(state["reviews"])
         self.dirty = False
+        if state["version"] != VERSION:
+            self.statusBar().showMessage("已载入旧版项目，请按新版结果重新核对结论。")
 
     def demo(self):
         if not self.reset():

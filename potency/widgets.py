@@ -13,7 +13,11 @@ QMainWindow, QDialog {background:#f4f7fb;}
 QFrame#panel, QScrollArea, QGroupBox, QTabWidget::pane {background:white;border:1px solid #dce5ed;border-radius:9px;}
 QGroupBox {padding:16px 6px 7px;margin-top:13px;font-weight:600;}
 QGroupBox::title {subcontrol-origin:margin;left:11px;color:#164671;background:white;padding:1px 5px;}
-QLabel#title {font-size:23px;font-weight:bold;color:#183854;}
+QLabel#title {font-size:22px;font-weight:bold;color:#183854;}
+QLabel#context {font-size:14px;color:#4b6077;padding-left:12px;}
+QLabel#scope {font-size:13px;background:#eef6fb;color:#17527d;border-radius:6px;padding:10px 14px;font-weight:600;}
+QLabel#notice {color:#875521;background:#fff7e9;padding:8px 10px;border-radius:5px;}
+QLabel#metrics {color:#314e66;font-size:13px;}
 QLabel#section {font-size:16px;font-weight:bold;color:#163e65;}
 QLabel#note {color:#546d84;line-height:150%;}
 QLabel#tag {color:#1364b2;background:#e8f2ff;border-radius:5px;padding:5px 8px;font-weight:600;}
@@ -34,7 +38,17 @@ QSplitter::handle {background:transparent;}
 QCheckBox, QRadioButton {spacing:6px;padding:2px;}
 QCheckBox::indicator {width:16px;height:16px;}
 QToolTip {background:#163956;color:white;padding:5px;}
-QListWidget::item {padding:5px;}
+QListWidget::item {padding:4px 5px;}
+QListWidget::item:selected {background:#dceefe;color:#124577;border-radius:3px;}
+QTextBrowser#details {border:1px solid #dce7f0;background:#f8fbfe;padding:8px;color:#314b64;}
+QTextBrowser#paper {padding:4px 12px;border:1px solid #dce5ed;}
+QTabBar::tab {min-width:63px;}
+QScrollBar:vertical {width:11px;background:#f5f7fb;margin:0px;}
+QScrollBar::handle:vertical {min-height:25px;background:#ccd8e2;border-radius:4px;margin:1px;}
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
+QScrollArea {border:0px;}
+QComboBox {padding:6px 8px;}
+QCheckBox:disabled {color:#788aa1;}
 """
 
 

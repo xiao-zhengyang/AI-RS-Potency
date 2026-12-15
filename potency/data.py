@@ -21,7 +21,7 @@ NAMES = {
     "AMP": "方法编号|AMP编号|AMP号|AMP No",
     "Target": "靶点|靶点名称",
     "Date": "日期|检测日期|实验日期|Test Date|Testing Date|Experimental Date",
-    "Aliquot Date": "分装日期|生产日期|Manufacturing Date|Manufactured Date",
+    "Aliquot Date": "分装日期|生产日期|Manufacturing Date|Manufactured Date|Aliquote Date",
     "Run ID": "实验编号|检测编号|Run",
     "Plate ID": "板号|分析板编号",
     "Analyst": "分析员|检测人|实验员",
@@ -85,6 +85,8 @@ def numbers(v):
         if not math.isfinite(x) or x <= 0:
             raise ValueError(f"EC50 需为正的有限值「{part}」")
         vals.append(x)
+    if clean(v) and not vals:
+        raise ValueError("EC50 单元格只含分隔符，请核对原始值")
     return vals
 
 
@@ -103,6 +105,7 @@ def validate(rows):
     if not rows:
         raise ValueError("没有可用记录")
     errors = []
+    boards = {}
     for i, r in enumerate(rows, 1):
         try:
             if r.get("Exclude"):
@@ -114,6 +117,17 @@ def validate(rows):
             if r.get("Aliquot Date"):
                 r["Aliquot Date"] = iso(r["Aliquot Date"]).isoformat()
             values(r)
+            if r.get("Plate ID") and r.get("Run ID"):
+                code = tuple(
+                    r.get(k, "") for k in ("Project", "RS Lot", "AMP", "Target", "Run ID", "Plate ID")
+                )
+                earlier = boards.setdefault(code, r)
+                if any(
+                    r.get(k, "") != earlier.get(k, "") for k in set(r) | set(earlier) if k not in META
+                ):
+                    raise ValueError(
+                        f"与 {earlier.get('Source', '前一行')} 的 Run ID 和 Plate ID 相同，但记录内容不同，请核查或标记排除"
+                    )
         except ValueError as e:
             errors.append(f"{r.get('Source') or i} · {e}")
     if errors:
@@ -126,7 +140,6 @@ def read_text(raw):
     return [
         [clean(v) for v in row]
         for row in csv.reader(io.StringIO(raw.lstrip("\ufeff")), delimiter=delim)
-        if any(row)
     ]
 
 
@@ -163,7 +176,7 @@ def sheets(path):
 
 
 def parse(table, source, mapping=None):
-    if not table:
+    if not table or not any(table[0]):
         raise ValueError("缺少表头")
     mapping = mapping or [field(h) for h in table[0]]
     for k in REQUIRED:
@@ -178,6 +191,8 @@ def parse(table, source, mapping=None):
             continue
         if any(row[len(mapping) :]):
             raise ValueError(f"第 {i} 行数据超出表头范围")
+        if any(value and not title and not col for value, title, col in zip(row, table[0], mapping)):
+            raise ValueError(f"第 {i} 行有数据列缺少表头，请补充列名后重新导入")
         r = {k: "" for k in CORE}
         for k, v in zip(mapping, row):
             if not k or not v:
@@ -272,6 +287,14 @@ def duplicate_indices(rows):
             dups.append(i)
         seen.add(ident)
     return dups
+
+
+def run_conflicts(rows):
+    dates = defaultdict(set)
+    for r in rows:
+        if r.get("Run ID"):
+            dates[r["Run ID"]].add(r["Date"])
+    return sorted(k for k, v in dates.items() if len(v) > 1)
 
 
 def counts(rows):

@@ -27,33 +27,99 @@ CAPTIONS = {
     "newstats": ("新增数据描述统计", "Summary of new data"),
 }
 BASE = ["背景说明", "方案与数据要求", "四参数拟合公式", "系统适用性", "检测结果表", "结论"]
-TEMPLATES = [
-    (
-        "线性回归",
-        "线性回归未发现 EC50 与天数存在显著线性关联。",
-        "Linear regression did not detect a significant linear association between EC50 and time.",
-    ),
-    (
-        "模型校正",
-        "纳入所选因子后，未发现 EC50 与天数存在显著关联。",
-        "After adjustment for the selected factors, no significant association between EC50 and time was detected.",
-    ),
-    (
-        "历史区间",
-        "本周期新增 EC50 均落在历史容忍区间内。",
-        "All new EC50 results fell within the historical tolerance interval.",
-    ),
-    (
-        "控制图",
-        "所选控制图未出现连续六点严格上升或下降。",
-        "The selected control chart showed no run of six strictly increasing or decreasing points.",
-    ),
-    (
-        "进一步复核",
-        "需进一步核查批次、人员和时间变化对结果的影响。",
-        "The effects of lot, analyst and time require further review.",
-    ),
-]
+TEMPLATES = ["按已选结果起草", "线性回归", "模型校正", "历史区间", "控制图", "进一步复核"]
+
+
+def chart_signal(c):
+    if c["sd"] == 0:
+        return (
+            "样本标准差为零，无法据此判断变异。",
+            "The sample SD is zero. Variation cannot be assessed from these limits.",
+        )
+    out = len(c["outside"])
+    zh = f"超出控制限 {out} 点。"
+    en = f"{out} point(s) outside the control limits."
+    if c["n"] < 6:
+        return (
+            zh + "不足六点，无法评价连续升降。",
+            en + " Fewer than six observations preclude assessment of six-point trends.",
+        )
+    up, down = len(c["rising"]), len(c["falling"])
+    return (
+        zh + f"连续六点严格上升和下降的窗口分别为 {up} 和 {down} 个。",
+        en
+        + f" Strictly increasing and decreasing six-point windows numbered {up} and {down}, respectively.",
+    )
+
+
+def draft(a, review, kind=0):
+    """Summarize only selected evidence. Never infer the disposition of the standard."""
+    chosen = set(review["selected"])
+    model = review["model"]
+    cn = []
+    en = []
+
+    def add(c, e):
+        cn.append(c)
+        en.append(e)
+
+    if kind in (0, 1) and chosen & {"fit", "reg"}:
+        p = a.reg["p"]
+        direction = "上升" if a.reg["b"] > 0 else "下降"
+        eng = "positive" if a.reg["b"] > 0 else "negative"
+        trend = f"存在显著{direction}趋势" if p < 0.05 else "未见显著线性趋势"
+        trend_en = f"a significant {eng} slope" if p < 0.05 else "no significant linear trend"
+        add(
+            f"未校正的线性回归显示 EC50 随时间{trend}（{prob(p)}）。",
+            f"Unadjusted regression showed {trend_en} in EC50 over time ({prob(p)}).",
+        )
+    if kind in (0, 2) and model and "glm" in chosen:
+        p = a.models[model]["p"]
+        add(
+            f"{model}模型中天数项" + ("显著" if p < 0.05 else "未达显著水平") + f"（{prob(p)}）。",
+            "The time term was "
+            + ("significant" if p < 0.05 else "not significant")
+            + f" in the adjusted model ({prob(p)}).",
+        )
+        if a.lack_of_fit(model):
+            add(
+                "失拟检验显著，需先复核模型适用性。",
+                "Significant lack of fit warrants review of the model.",
+            )
+        if a.models[model]["warnings"]:
+            add("部分交互项无法完全估计。", "Some interaction terms could not be fully estimated.")
+    if kind in (0, 3) and "ti" in chosen:
+        t = a.ti
+        add(
+            f"新增 {t['new']} 个值中，{t['below']} 个低于历史容忍下限，{t['above']} 个高于上限。",
+            f"Of {t['new']} new measurements, {t['below']} fell below and {t['above']} above the historical tolerance limits.",
+        )
+    if kind in (0, 4):
+        for code, caption in (("chart", "All data"), ("newchart", "New data")):
+            if code in chosen:
+                zh, eng = chart_signal(a.charts[code])
+                add(
+                    analysis.CHARTS[code] + f"（N = {a.charts[code]['n']}）" + zh,
+                    caption + f" (N = {a.charts[code]['n']}). " + eng,
+                )
+    if kind == 0 and not cn and chosen:
+        add(
+            "所选汇总结果需结合方案进一步复核。",
+            "The selected summaries require further review under the protocol.",
+        )
+    if not cn:
+        return ""
+    if a.small_period or a.no_recent:
+        add(
+            "本周期数据量或时效要求待复核。",
+            "Review the number and timing of observations in the current period.",
+        )
+    r = a.rows[0]
+    return (
+        " / ".join(v for v in (r["AMP"], r["Target"]) if v) + "\n" + "".join(cn) + "\n" + " ".join(en)
+    )
+
+
 MODES_EN = [
     "mean of all values per plate",
     "mean of RS and the plate AC mean",
@@ -63,7 +129,7 @@ MODES_EN = [
 
 def prob(v):
     t = ptext(v)
-    return "P " + (t if t[0] in "<>" else "= " + t)
+    return "P " + (t[0] + " " + t[1:] if t[0] in "<>" else "= " + t)
 
 
 def describe(a, kind, model):
@@ -81,6 +147,11 @@ def describe(a, kind, model):
             "分别以各分类因子进行单因素方差分析，结果为 " + text + "。",
             "Separate one-way ANOVAs yielded " + text + ".",
         )
+    if kind == "scatter":
+        return (
+            "散点按所选分类因子的水平组合分组展示。",
+            "Observations are grouped by the selected factor combinations.",
+        )
     if kind == "glm":
         m = a.models[model]
         terms = ", ".join(
@@ -88,16 +159,19 @@ def describe(a, kind, model):
             for r in m["table"][1:]
             if r[0] not in ["Total", "Error", "Pure Error", "Lack-of-Fit"]
         )
-        lack = any(r[0] == "Lack-of-Fit" and r[-1] is not None and r[-1] < 0.05 for r in m["table"])
+        lack = a.lack_of_fit(model)
         warn_zh = "失拟检验显著，需复核模型适用性。" if lack else ""
         warn_en = " Significant lack of fit warrants further review." if lack else ""
+        if m["warnings"]:
+            warn_zh += "部分交互项无法完全估计，需复核可估性。"
+            warn_en += " Some interactions could not be fully estimated."
         return (
             f"一般线性模型（{model}）纳入天数和 {terms}。校正后天数的 {prob(m['p'])}，调整 R² 为 {m['adj']:.2%}。{warn_zh}",
             f"The general linear model ({analysis.MODELS.get(model, 'backward selection')}) included Days and {terms}. For Days, {prob(m['p'])}. Adjusted R² was {m['adj']:.2%}.{warn_en}",
         )
     if kind == "ti":
         t = a.ti
-        v = f"{o.get('confidence', 0.95):.1%} / {o.get('coverage', 0.99):.1%}"
+        v = f"{o.get('confidence', 0.95):.2%} / {o.get('coverage', 0.99):.2%}"
         limits = f"{t['lo']:.2f}–{t['hi']:.2f} {u}"
         return (
             f"根据截至 {o['prev']} 的 {t['n']} 个历史值计算双侧{'对数正态' if o.get('log') else '正态'}容忍区间（置信度 / 覆盖率为 {v}），区间为 {limits}。新增 {t['new']} 个值中，{t['below']} 个低于下限，{t['above']} 个高于上限。",
@@ -106,12 +180,10 @@ def describe(a, kind, model):
     c = a.charts[kind]
     when = a.rows[c["idx"][0]]["Date"] + " – " + a.rows[-1]["Date"]
     desc = f"N = {c['n']}, Mean = {c['mean']:.3f} {u}, SD = {c['sd']:.3f} {u}, LCL = {c['lo']:.3f}, UCL = {c['hi']:.3f}"
-    outside = len(c["outside"])
-    up = len(c["rising"])
-    down = len(c["falling"])
+    zh, en = chart_signal(c)
     return (
-        f"{when}，按“{data.MODES[c['mode']]}”作图，以均值 ± 3 倍样本标准差计算控制限。{desc}。超限 {outside} 点，连续六点严格上升和下降的窗口分别为 {up} 和 {down} 个。",
-        f"{when}. The chart used the {MODES_EN[c['mode']]} with limits at the mean ± 3 sample standard deviations. {desc}. Points outside the limits, {outside}. Six-point windows with strictly increasing or decreasing values, {up} and {down}, respectively.",
+        f"{when}，按“{data.MODES[c['mode']]}”作图，以均值 ± 3 倍样本标准差计算控制限。{desc}。{zh}",
+        f"{when}. The chart used the {MODES_EN[c['mode']]} with limits at the mean ± 3 sample standard deviations. {desc}. {en}",
     )
 
 
@@ -197,11 +269,50 @@ def blocks(meta, items, base, conclusion):
             ),
         )
         if meta["platform"] or o.get("prev"):
+            count_source = {
+                "Run ID": "Run ID",
+                "Plate ID 估算": "plate ID estimate",
+                "行数估算": "row count estimate",
+                "人工确认": "manual review",
+            }[a.fresh["by"]]
             yield (
                 "pair",
                 (
-                    f"本周期共 {a.fresh['n']} 组数据，按本周期统计口径计 {a.fresh['runs']} 次检测，近六个月共 {a.recent['n']} 组。",
-                    f"The current period includes {a.fresh['n']} results from {a.fresh['runs']} tests. The last six months include {a.recent['n']} results.",
+                    f"本周期共 {a.fresh['n']} 组数据，计 {a.fresh['runs']} 次检测（{a.fresh['by']}），近六个月共 {a.recent['n']} 组。",
+                    f"The current period includes {a.fresh['n']} results from {a.fresh['runs']} tests ({count_source}). The last six months include {a.recent['n']} results.",
+                ),
+            )
+        if a.small_period or a.no_recent:
+            if a.small_period:
+                yield (
+                    "pair",
+                    (
+                        "本周期数据未达到 6 组或 3 次检测的要求，请核查方案适用性。",
+                        "The current period falls short of six results or three tests. Review the protocol requirements.",
+                    ),
+                )
+            if a.no_recent:
+                yield (
+                    "pair",
+                    (
+                        "本次评估日前六个月内无有效记录。",
+                        "No valid observations occurred in the last six months before the review date.",
+                    ),
+                )
+        if data.run_conflicts(rows):
+            yield (
+                "pair",
+                (
+                    "同一检测编号跨日期出现，需核对检测次数。",
+                    "A run identifier spans multiple dates. Verify the test count.",
+                ),
+            )
+        if any(not r.get("AC EC50") for r in rows):
+            yield (
+                "pair",
+                (
+                    "部分板未提供 AC，仅纳入其 RS 值，需核查系统适用性。",
+                    "Some plates lack AC data. Only their RS values were included. Verify system suitability.",
                 ),
             )
         if o.get("runs") and o.get("reason"):
@@ -248,8 +359,8 @@ def blocks(meta, items, base, conclusion):
         yield (
             "pair",
             (
-                f"使用 AI-RS-Potency {VERSION} 分析数据，显著性水平为 0.05。分装日期为 {a.origin}。",
-                f"Analyses used AI-RS-Potency {VERSION} at a significance level of 0.05. Aliquot date was {a.origin}.",
+                f"使用 AI-RS-Potency {VERSION} 分析数据，显著性水平为 0.05。分装日期为 {a.origin}，数据截至 {a.opt['end']}。",
+                f"Analyses used AI-RS-Potency {VERSION} at a significance level of 0.05. Aliquot date was {a.origin}. Data cutoff was {a.opt['end']}.",
             ),
         )
         seen = set()
@@ -259,7 +370,7 @@ def blocks(meta, items, base, conclusion):
             parent = {
                 "fit": "reg",
                 "summary": "one",
-                "scatter": "glm",
+                "scatter": "glm" if "glm" in sel else "scatter",
                 "stats": "chart",
                 "newstats": "newchart",
             }.get(k, k)

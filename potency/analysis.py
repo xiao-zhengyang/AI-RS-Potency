@@ -69,9 +69,15 @@ class Result:
     groups: dict = field(default_factory=dict)
 
     def __post_init__(self):
-        o = self.opt
+        if not self.rows:
+            raise ValueError("缺少有效数据")
+        self.rows = sorted(self.rows, key=lambda r: data.iso(r["Date"]))
+        o = self.opt.copy()
+        self.opt = o
         end = data.iso(o["end"]) if o.get("end") else data.iso(self.rows[-1]["Date"])
         prev = data.iso(o["prev"]) if o.get("prev") else None
+        o["end"] = end.isoformat()
+        o["prev"] = prev.isoformat() if prev else ""
         if prev and prev >= end:
             raise ValueError("上次评估日须早于本次评估日")
         self.rows = [r for r in self.rows if data.iso(r["Date"]) <= end]
@@ -85,6 +91,7 @@ class Result:
         if len(origins) != 1:
             raise ValueError("请填写分装日期，并确保与底表日期一致")
         self.origin = data.iso(origins.pop())
+        o["origin"] = self.origin.isoformat()
         if min(dates) < self.origin:
             raise ValueError("检测日期早于分装日期")
         days = np.array([(v - self.origin).days for v in dates])
@@ -92,6 +99,13 @@ class Result:
         self.recent = data.counts([r for r, v in zip(rows, dates) if v >= halfyear(end)])
         self.cut = sum(v <= prev for v in dates) if prev else 0
         self.fresh = data.counts(rows[self.cut :])
+        conflicts = data.run_conflicts(rows)
+        if conflicts:
+            self.notes.append(
+                "同一 Run ID 出现在多个日期，请核对独立检测次数和周期归属（"
+                + "、".join(conflicts[:5])
+                + "）。"
+            )
         if self.count["by"] != "Run ID":
             self.notes.append("独立检测次数按" + self.count["by"] + "，请核实。")
         if any(not r.get("AC EC50") for r in rows):
@@ -102,9 +116,11 @@ class Result:
             self.fresh.update(runs=int(o["runs"]), by="人工确认")
         if o.get("runs") and self.cut:
             self.notes.append("次数修订只用于全期。新增检测次数仍按底表统计。")
-        if self.fresh["n"] < 6 or self.fresh["runs"] < 3:
+        self.small_period = self.fresh["n"] < 6 or self.fresh["runs"] < 3
+        self.no_recent = bool(o.get("platform") and not self.recent["n"])
+        if self.small_period:
             self.notes.append("本周期未达到 6 组数据或 3 次检测，请核查方案。")
-        if o.get("platform") and not self.recent["n"]:
+        if self.no_recent:
             self.notes.append("近六个月没有数据，请核查平台方案。")
         if not prev:
             self.notes.append("未指定上次评估日，按初次评估处理。")
@@ -112,6 +128,11 @@ class Result:
             self.notes.append("回归、方差分析和历史区间按单值展开。请核查同板 RS 与 AC 的相关性。")
         self.y, self.index = series(rows, 2)
         self.x = days[self.index]
+        if not np.isfinite(self.y).all() or (
+            self.y.max() > np.sqrt(np.finfo(float).max / len(self.y)) / 10
+            or self.y.min() < np.sqrt(np.finfo(float).tiny)
+        ):
+            raise ValueError("EC50 数据超出可用数值精度，请检查单位或科学计数法")
         try:
             self.reg = stats.regression(self.x, self.y)
         except ValueError as e:
@@ -159,7 +180,7 @@ class Result:
             ("chart", 0, o.get("mode", 0)),
             ("newchart", self.cut, o.get("newmode", 2)),
         ]:
-            if name == "newchart" and not start:
+            if name == "newchart" and not prev:
                 continue
             y, idx = series(rows[start:], mode)
             if len(y) < 2:
@@ -170,11 +191,14 @@ class Result:
                 [rows[i]["Date"] for i in idx] if o.get("date_axis") else [str(v) for v in days[idx]]
             )
             self.charts[name] = dict(c, y=y, idx=idx, labels=labels, mode=mode)
-        self.model = "主效应" if "主效应" in self.models else next(iter(self.models), "")
+        self.model = "嵌套" if nest and "嵌套" in self.models else next(iter(self.models), "")
+        if nest and not self.model == "嵌套":
+            raise ValueError("指定的嵌套模型无法估计，请检查分组或取消嵌套。" + " ".join(w))
         if (
-            self.model
+            self.model == "主效应"
             and self.models[self.model]["p"] < 0.05
             and "两因子交互" in self.models
+            and not self.models["两因子交互"]["warnings"]
             and self.models["两因子交互"]["adj"] > self.models[self.model]["adj"]
         ):
             self.model = "两因子交互"
@@ -192,6 +216,12 @@ class Result:
             if yes:
                 self.available.extend(ids)
 
+    def lack_of_fit(self, model):
+        return any(
+            r[0] == "Lack-of-Fit" and r[-1] is not None and r[-1] < 0.05
+            for r in self.models.get(model, {}).get("table", [])
+        )
+
     def recommend(self, model):
         if self.count["days"] < 8 or not self.reg:
             return [
@@ -205,6 +235,12 @@ class Result:
             reco += ["summary", "one"]
         if model:
             reco += ["scatter", "glm"]
+            if self.lack_of_fit(model):
+                if self.ti:
+                    reco.append("ti")
+                    if (self.ti["below"] or self.ti["above"]) and "newchart" in self.charts:
+                        reco += ["newstats", "newchart"]
+                return reco, "失拟检验显著，请先核查模型，再解读 Days 及批次效应。"
             if self.models[model]["p"] >= 0.05:
                 return reco, "校正后 Days P ≥ 0.05，请审核模型和因子。"
         if self.ti:
