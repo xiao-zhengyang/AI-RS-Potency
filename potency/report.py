@@ -1,31 +1,11 @@
 """Build the review and the editable standalone .docx from the same content."""
 
 from html import escape
-from io import BytesIO
-
-from docx import Document
-from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.image.image import Image
-from docx.oxml import OxmlElement, parse_xml
-from docx.oxml.ns import qn
-from docx.shared import Mm, Pt, RGBColor
-
+import re
+from .word import document as document
 from . import VERSION, analysis, data, plots
 from .stats import ptext
 
-CAPTIONS = {
-    "fit": ("C 值随时间的线性回归", "Fitted line plot of EC50 over time"),
-    "reg": ("线性回归方差分析", "Analysis of variance for linear regression"),
-    "one": ("单因素方差分析", "One-way analysis of variance"),
-    "scatter": ("按因子组合分组的散点图", "EC50 by factor combination"),
-    "glm": ("一般线性模型校正结果", "Adjusted general linear model"),
-    "ti": ("历史容忍区间与新增数据", "Historical tolerance interval and new data"),
-    "chart": ("全期 EC50 控制图", "EC50 control chart for all data"),
-    "newchart": ("新增 EC50 数据控制图", "Control chart for new EC50 data"),
-    "stats": ("全期描述统计", "Summary statistics"),
-    "newstats": ("新增数据描述统计", "Summary of new data"),
-}
 BASE = ["背景说明", "方案与数据要求", "四参数拟合公式", "系统适用性", "检测结果表", "结论"]
 TEMPLATES = ["按已选结果起草", "线性回归", "模型校正", "历史区间", "控制图", "进一步复核"]
 
@@ -187,42 +167,149 @@ def describe(a, kind, model):
     )
 
 
+def clean(row, col):
+    v = row.get(col, "")
+    if col == "AC EC50":
+        import re
+
+        return "\n".join(t for t in re.split(r"[/;；,，、\s]+", v) if t)
+    return v
+
+
+def output_table(a, k, model):
+    if k in ("stats", "newstats"):
+        c = a.charts["newchart" if k == "newstats" else "chart"]
+        var = ("Average " if c["mode"] != 2 else "") + "EC50 (" + a.opt.get("unit", "ng/mL") + ")"
+        yield (
+            "Statistics",
+            ["Variable", "N", "Mean", "StDev"],
+            [[var, c["n"], f"{c['mean']:.3f}", f"{c['sd']:.3f}"]],
+        )
+        return
+    if k == "one":
+        sets = a.single.items()
+    else:
+        sets = [("", a.reg if k == "reg" else a.models[model])]
+    for factor, res in sets:
+        headers = (
+            ["Source", "DF", "SS", "MS", "F", "P"]
+            if k == "reg"
+            else ["Source", "DF", "Adj SS", "Adj MS", "F-Value", "P-Value"]
+        )
+        rows = []
+        for name, df, ss, ms, f, p in res["table"]:
+            if name == "Days":
+                name = a.opt.get("xlabel", "Days from Aliquot Date")
+            if name == "Factor":
+                name = factor
+            if name in ("Lack-of-Fit", "Pure Error"):
+                name = "    " + name
+            rows.append(
+                [
+                    name,
+                    df,
+                    f"{ss:.4f}",
+                    "" if ms is None else f"{ms:.4f}",
+                    "" if f is None else f"{f:.2f}",
+                    "" if p is None else ptext(p),
+                ]
+            )
+        yield "Analysis of Variance", headers, rows
+
+
+def raw_table(a, sel):
+    keys = (
+        ["Date", "Analyst"]
+        + (["Site"] if any(r.get("Site") for r in a.rows) else [])
+        + ["Test Purpose", "RS EC50", "AC EC50"]
+    )
+    if set(sel) & {"one", "summary", "glm", "scatter", "ti"}:
+        keys += [k for k in a.groups if k not in keys]
+    unit = a.opt.get("unit", "ng/mL")
+    labels = {
+        "Date": "日期\nDate",
+        "Analyst": "分析员\nAnalyst",
+        "Site": "基地\nSite",
+        "Test Purpose": "检测目的\nTest Purpose",
+        "Antigen Lot": "抗原批次\nAntigen Lot",
+        "Detecting Ab Lot": "检测抗体批次\nDetecting Ab Lot",
+        "Coating Plate Lot": "包被板批次\nCoating Plate Lot",
+    }
+    for label in ("RS", "AC"):
+        labels[label + " EC50"] = f"{label} EC50值\n({unit})\nEC50 value of {label}\n({unit})"
+    bold = set()
+    for name, c in a.charts.items():
+        if name in sel:
+            bold.update(c["idx"][j] for j in c["outside"])
+    return dict(
+        cols=[labels.get(k, k.removeprefix("Factor:")) for k in keys],
+        rows=[[clean(r, col) for col in keys] for r in a.rows],
+        bold=bold,
+        ac=keys.index("AC EC50"),
+    )
+
+
 def blocks(meta, items, base, conclusion):
     project, lot = meta["project"], meta["lot"]
-    yield "title", project + "   " + meta["assay"] + " 活性再评估\nRS Potency Re-evaluation   " + lot
-    if any(i in base for i in range(4)):
-        yield "head", "1    背景    Background"
+    assay = meta["assay"]
+    zh_assay = "ELISA 结合活性" if assay.lower() in ("elisa", "elisa binding") else assay
+    section = meta.get("section", "1.1")
+    if not re.fullmatch(r"[1-9][0-9]{0,2}(?:\.[0-9]{1,3}){0,3}", section):
+        raise ValueError("章节号应为 1.1、3.6 或类似格式。")
+    nt = meta.get("first_table", 1) - 1
+    nf = meta.get("first_figure", 1) - 1
+    yield "format", meta
+    if section == "1.1":
+        yield "title", "数据汇总/评估  DATA SUMMARY/ ASSESSMENT"
+    yield "head", f"{section}  {zh_assay}再评估\n        {assay} Re-Evaluation"
+    background = any(i in base for i in range(4))
+    if background:
+        yield "sub", f"{section}.1  背景\n          Background"
+    rows_all = [r for it in items for r in it["a"].rows]
     if 0 in base:
+        period = min(r["Date"] for r in rows_all) + "~" + max(r["Date"] for r in rows_all)
+        sources = list(dict.fromkeys(r["Test Purpose"] for r in rows_all if r.get("Test Purpose")))
+        terms = {
+            "release": "放行检测",
+            "stability": "稳定性检测",
+            "stability testing": "稳定性检测",
+            "critical reagent qualification": "关键试剂确认",
+            "method qualification": "方法确认",
+            "release and stability": "放行及稳定性检测",
+        }
+        src = "、".join(terms.get(x.lower(), x) for x in sources)
+        extra = f"数据来源包括{src}。" if src else ""
+        en = " Test purposes included " + ", ".join(sources) + "." if sources else ""
         yield (
             "pair",
             (
-                f"本次评估汇总 {project} 标准品（批号 {lot}）在各方法下的参考品（RS）和质控品（AC）数据。",
-                f"This review covers reference standard (RS) and assay control (AC) results for {project}, lot {lot}.",
+                f"本次 {lot} 再评估，收集从初次标定到本次再评估期间（{period}）产生的参考品（RS）和质控品（AC）数据。{extra}",
+                f"For the re-evaluation of {lot}, reference standard (RS) and assay control (AC) data were collected from initial qualification to the current re-evaluation ({period}).{en}",
             ),
         )
     if 1 in base:
-        extra = "年度再评估日前 6 个月内至少有 1 组数据。" if meta["platform"] else ""
+        extra = "年度再评估日前 6 个月内至少有 1 组数据，" if meta["platform"] else ""
         eng = (
-            " At least one set is required within the six months preceding annual review."
+            "at least one set is required within the six months preceding annual review, and "
             if meta["platform"]
             else ""
         )
         protocol = meta.get("protocol", "")
+        title_zh = "《" + meta["zh"] + "》" if meta.get("zh") else ""
+        title_en = " <" + meta["en"] + ">" if meta.get("en") else ""
         yield (
             "pair",
             (
-                f"依据 {protocol} {meta.get('zh', '')}，自上次标定或评估后，至少收集来自 3 次独立检测的 6 组关键参数数据，评估范围为初次标定以来的有效历史数据。"
-                + extra,
-                f"Under {protocol} {meta.get('en', '')}, at least six sets from three independent tests are required since the previous qualification or review. The assessment covers valid data since initial qualification."
-                + eng,
+                f"根据 {protocol} {title_zh}中规定的{zh_assay}再评估/再标定策略，{extra}自上次标定/再标定/再评估后，若产生的关键参数数据不少于 6 组（来自 3 次独立的检测），可直接进行标准品的再评估，评估自初次标定后的所有有效历史数据。",
+                f"According to {protocol}{title_en}, {eng}at least six sets of key parameter data from three independent tests are required since the last qualification, requalification or re-evaluation. All valid data since initial qualification are included in the assessment.",
             ),
         )
     if 2 in base:
         yield (
             "pair",
             (
-                "四参数拟合模型中，x 为浓度，y 为响应，A 和 D 为两端平台，B 为斜率参数，C 为半数有效浓度 EC50。",
-                "In the four-parameter logistic model, x denotes concentration and y denotes response. A and D are the asymptotes, B is the slope parameter and C is EC50.",
+                f"用四参数拟合曲线模型来分析 {project} 标准品（批号：{lot}）的活性。公式中，x 为浓度，y 为响应值，A 和 D 分别为左、右平台，B 为曲率参数，C 为半数有效浓度（EC50）。",
+                f"A four-parameter logistic curve-fitting model was used for potency analysis of {project} Reference Standard (Lot No. {lot}). The equation relates concentration (x) to response (y). A and D denote the left and right asymptotes, B is the slope parameter and C is the EC50.",
             ),
         )
         yield "eq", "y = D + (A − D) / [1 + (x/C)ᴮ]"
@@ -231,41 +318,38 @@ def blocks(meta, items, base, conclusion):
         yield (
             "pair",
             (
-                f"仅当 RS 和 AC 满足相应方法（{methods}）规定的系统适用性标准时，该板结果方可纳入评估。",
-                f"Include a plate only if RS and AC meet the system suitability criteria of the applicable method ({methods}).",
+                f"四参数拟合曲线模型中 A、B、C、D 四个参数可用于评估实验的系统适用性。实验中只有参考品和质控品均满足相应方法（{methods}）规定的系统适用性可接受标准，该次实验才有效。",
+                f"The four parameters A, B, C and D are used to evaluate system suitability. An assay plate is valid only if the reference standard and assay control meet the system suitability acceptance criteria specified in the applicable method ({methods}).",
             ),
         )
-    nt = nf = 0
-    first_section = 2 if any(i in base for i in range(4)) else 1
-    for i, it in enumerate(items, first_section):
+    for i, it in enumerate(items):
         a = it["a"]
         o = a.opt
         sel = it["selected"]
         model = it["model"]
         rows = a.rows
         first = rows[0]
-        target = first["Target"] + "   " + first["AMP"]
-        yield "head", f"{i}    {target}"
         c = a.count
-        time = first["Date"] + " – " + rows[-1]["Date"]
-        sources = ", ".join(dict.fromkeys(r["Test Purpose"] for r in rows if r["Test Purpose"]))
+        sec = 1 + int(background) + i * 2
+        target = first["Target"] or (first["AMP"] if len(items) > 1 else "")
+        suffix = f" ({target})" if target else ""
+        yield "sub", f"{section}.{sec}  数据汇总{suffix}\n          Data Summary{suffix}"
+        time = first["Date"] + "~" + rows[-1]["Date"]
         n = o.get("runs") or c["runs"]
         by = "人工确认" if o.get("runs") else c["by"]
-        src_en = (
-            "manual review"
-            if o.get("runs")
-            else {
-                "Run ID": "Run ID",
-                "Plate ID 估算": "estimated by plate ID",
-                "行数估算": "estimated by row",
-            }[by]
-        )
-        yield "sub", f"{i}.1    数据汇总    Data Summary"
+        src_en = {
+            "人工确认": "manual review",
+            "Run ID": "Run ID",
+            "Plate ID 估算": "estimated by plate ID",
+            "行数估算": "estimated by row",
+        }[by]
+        reference = f"结果见表 {nt + 1}。" if 4 in base else ""
+        ref_en = f" Results are summarized in Table {nt + 1}." if 4 in base else ""
         yield (
             "pair",
             (
-                f"{time}，共 {c['n']} 个 EC50 值，{c['plates']} 块分析板，{n} 次检测（{by}），覆盖 {c['days']} 个不同检测日期。检测目的包括 {sources or '未填写'}。",
-                f"{time}. The dataset includes {c['n']} EC50 values on {c['plates']} plates from {n} tests ({src_en}) across {c['days']} test dates. Test purposes include {sources or 'unspecified'}.",
+                f"从初次标定至本次再评估期间（{time}），{project} 标准品（批号：{lot}）按 {first['AMP']} 收集了 {c['n']} 组 EC50 数据，来自 {n} 次检测（{by}），共 {c['plates']} 块分析板，覆盖 {c['days']} 个检测日期。{reference}",
+                f"From initial qualification to this re-evaluation ({time}), {c['n']} EC50 values for {project} RS (Lot No. {lot}) were obtained using {first['AMP']} from {n} tests ({src_en}) on {c['plates']} plates across {c['days']} dates.{ref_en}",
             ),
         )
         if meta["platform"] or o.get("prev"):
@@ -317,271 +401,194 @@ def blocks(meta, items, base, conclusion):
             )
         if o.get("runs") and o.get("reason"):
             yield "text", "检测次数修订依据    Basis for the revised test count    " + o["reason"]
+
         if 4 in base:
             nt += 1
-            yield "caption", f"表 {nt}  检测结果汇总    Table {nt}  Summary of testing results"
-            keys = (
-                ["Date", "Analyst"]
-                + (["Site"] if any(r.get("Site") for r in rows) else [])
-                + ["Test Purpose", "RS EC50", "AC EC50"]
+            yield (
+                "caption",
+                f"表 {nt} {assay} 检测结果汇总{suffix}\nTable {nt} Summary of Testing Results for {assay}{suffix}",
             )
-            if set(sel) & {"one", "summary", "glm", "scatter", "ti"}:
-                keys += [k for k in a.groups if k not in keys]
-            labels = {
-                "Date": "检测日期",
-                "Analyst": "分析员",
-                "Site": "基地",
-                "Test Purpose": "检测目的",
-            }
-            cols = [
-                labels[k] + "\n" + k
-                if k in labels
-                else k + "\n(" + o["unit"] + ")"
-                if k.endswith("EC50")
-                else k.removeprefix("Factor:")
-                for k in keys
-            ]
-            bold = set()
-            for name, c in a.charts.items():
-                if name in sel:
-                    bold.update(c["idx"][j] for j in c["outside"])
-            vals = [[clean(r, col) for col in keys] for r in rows]
-            yield "table", (cols, vals, bold)
-            if bold:
+            raw = raw_table(a, sel)
+            yield "table", raw
+            names = list(dict.fromkeys(r["Analyst"] for r in rows if r.get("Analyst")))
+            if names:
+                yield (
+                    "note",
+                    "注：不同实验人员分别由 "
+                    + "、".join(names)
+                    + " 表示。\nNote: Different analysts were labelled as "
+                    + ", ".join(names)
+                    + ".",
+                )
+            if raw["bold"]:
+                yield (
+                    "note",
+                    "粗体标出含控制图超限点的板记录。\nBold rows identify plates with observations outside the control limits.",
+                )
+        yield "sub", f"{section}.{sec + 1}  数据评估{suffix}\n          Data Assessment{suffix}"
+        if set(sel) & {"reg", "fit", "one", "summary", "glm"}:
+            yield (
+                "pair",
+                (
+                    f"使用 AI-RS-Potency {VERSION} 对数据进行分析，当 P 值小于 0.05 时认定为统计学显著。分装日期为 {a.origin}，数据截至 {o['end']}。",
+                    f"Analyses were performed with AI-RS-Potency {VERSION}. Results were considered statistically significant at p < 0.05. The aliquot date was {a.origin} and the data cutoff was {o['end']}.",
+                ),
+            )
+        groups = [
+            (
+                ["fit", "reg"],
+                "reg",
+                "C 值随时间的趋势分析（线性回归）",
+                "Trend analysis of C value over Days (linear regression)",
+            ),
+            (["summary", "one"], "one", "", ""),
+            (
+                ["scatter", "glm"],
+                "glm" if "glm" in sel else "scatter",
+                "一般线性模型结果" if "glm" in sel else "分组散点图",
+                "Results of adjusted General Linear Model (ANOVA)"
+                if "glm" in sel
+                else "Grouped scatterplot of EC50",
+            ),
+            (
+                ["ti"],
+                "ti",
+                "历史容忍区间分析 EC50 散点图",
+                "Scatterplot of EC50 with Historical Tolerance Interval",
+            ),
+            (
+                ["stats", "chart"],
+                "chart",
+                "EC50 值与检测日期的控制图",
+                "Control Chart of EC50 Values Over Testing Dates",
+            ),
+            (
+                ["newstats", "newchart"],
+                "newchart",
+                "新增数据 C 值控制图",
+                "Control Chart of New EC50 Values",
+            ),
+        ]
+        for choices, parent, cn, en in groups:
+            active = [k for k in choices if k in sel]
+            if not active:
+                continue
+            if parent == "reg":
                 yield (
                     "pair",
                     (
-                        "粗体标出含控制图超限点的板记录。",
-                        "Bold rows identify plates with observations outside the control limits.",
+                        "参数 C（EC50）为反映标准品活性的关键参数，故使用线性回归分析 C 值与时间之间的关系。",
+                        "As the C value (EC50) is a key parameter for the bioactivity of the reference standard, its relationship with time was assessed using linear regression.",
                     ),
                 )
-        yield "sub", f"{i}.2    数据评估    Data Assessment"
-        yield (
-            "pair",
-            (
-                f"使用 AI-RS-Potency {VERSION} 分析数据，显著性水平为 0.05。分装日期为 {a.origin}，数据截至 {a.opt['end']}。",
-                f"Analyses used AI-RS-Potency {VERSION} at a significance level of 0.05. Aliquot date was {a.origin}. Data cutoff was {a.opt['end']}.",
-            ),
-        )
-        seen = set()
-        for k in analysis.CHARTS:
-            if k not in sel:
-                continue
-            parent = {
-                "fit": "reg",
-                "summary": "one",
-                "scatter": "glm" if "glm" in sel else "scatter",
-                "stats": "chart",
-                "newstats": "newchart",
-            }.get(k, k)
-            if k in ("stats", "newstats") and parent not in sel:
+            if active[0].endswith("stats") and len(active) == 1:
                 c = a.charts[parent]
                 yield (
                     "pair",
                     (
-                        f"按“{data.MODES[c['mode']]}”汇总，N = {c['n']}，均值 {c['mean']:.3f}，样本标准差 {c['sd']:.3f}。",
-                        f"Using the {MODES_EN[c['mode']]}, N = {c['n']}, mean = {c['mean']:.3f}, sample SD = {c['sd']:.3f}.",
+                        f"按“{data.MODES[c['mode']]}”汇总。",
+                        f"Results are summarized using the {MODES_EN[c['mode']]}.",
                     ),
                 )
-            elif parent not in seen:
-                seen.add(parent)
+            else:
                 yield "pair", describe(a, parent, model)
-            if k == "summary":
-                nt += 1
-                yield "caption", f"表 {nt}  单因素分析    Table {nt}  One-way analysis of variance"
-                yield (
-                    "table",
-                    (
-                        ["Factor", "Level", "N", "C value mean", "95% CI", "P"],
-                        plots.groups_table(a),
-                        set(),
-                    ),
-                )
-                continue
-            cn, en = CAPTIONS[k]
-            for idx, b in enumerate(it["images"](k)):
+            for k in active:
+                if k == "summary":
+                    nt += 1
+                    yield (
+                        "caption",
+                        f"表 {nt} 单因素分析表\nTable {nt} Univariate analysis for affecting variables",
+                    )
+                    yield (
+                        "table",
+                        dict(
+                            cols=[
+                                "Factor",
+                                "Level",
+                                "N",
+                                "C value Mean",
+                                "95% Confidence Interval",
+                                "P-value",
+                            ],
+                            rows=plots.groups_table(a),
+                            bold=set(),
+                        ),
+                    )
+                elif k in ("fit", "scatter", "ti", "chart", "newchart"):
+                    yield "chart", (a, k, it)
+                else:
+                    for v in output_table(a, k, model):
+                        yield "stat", v
+            if cn:
                 nf += 1
-                extra = "   " + list(a.single)[idx] if k == "one" else ""
-                yield "pic", (k, b)
-                yield "caption2", f"图 {nf}  {cn}{extra}\nFigure {nf}  {en}{extra}"
+                yield "caption2", f"图 {nf} {cn}\nFigure {nf} {en}"
         if it.get("discussion"):
             yield "text", it["discussion"]
     if 5 in base:
-        yield "head", f"{len(items) + first_section}    结论    Conclusion"
+        yield "title", str(int(section.split(".")[0]) + 1) + ".     结论  CONCLUSION"
         yield "text", conclusion
 
 
-def clean(row, col):
-    v = row.get(col, "")
-    if col == "AC EC50":
-        import re
-
-        return "\n".join(t for t in re.split(r"[/;；,，、\s]+", v) if t)
-    return v
-
-
-def equation(p):
-    def term(v):
-        return "<m:r><m:t>" + v + "</m:t></m:r>"
-
-    def frac(a, b):
-        return f"<m:f><m:num>{a}</m:num><m:den>{b}</m:den></m:f>"
-
-    power = (
-        "<m:sSup><m:e>"
-        + term("(")
-        + frac(term("x"), term("C"))
-        + term(")")
-        + "</m:e><m:sup>"
-        + term("B")
-        + "</m:sup></m:sSup>"
-    )
-    eq = term("y = D + ") + frac(term("A − D"), term("1 + ") + power)
-    p._p.append(
-        parse_xml(
-            '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
-            + eq
-            + "</m:oMath>"
-        )
-    )
-
-
-def table(d, cols, rows, bold):
-    t = d.add_table(rows=0, cols=len(cols))
-    t.style = "Table Grid"
-    t.autofit = False
-    weights = [
-        1.3
-        if c.startswith("检测日期")
-        else 1.7
-        if c.startswith("检测目的") or "Lot" in c
-        else 2
-        if "95%" in c
-        else 0.7
-        if c in ["P", "N"]
-        else 1
-        for c in cols
-    ]
-    for c, w in zip(t.columns, weights):
-        c.width = Mm(172 * w / sum(weights))
-    merge = cols[0] == "Factor"
-    for i, row in enumerate([cols] + rows):
-        tr = t.add_row()
-        props = tr._tr.get_or_add_trPr()
-        props.append(OxmlElement("w:cantSplit"))
-        if i == 0:
-            props.append(OxmlElement("w:tblHeader"))
-        for j, (cell, val) in enumerate(zip(tr.cells, row)):
-            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
-            p = cell.paragraphs[0]
-            p.alignment = 1
-            p.paragraph_format.space_after = Pt(2)
-            p.paragraph_format.space_before = Pt(2)
-            r = p.add_run(str(val))
-            r.font.size = Pt(9 if len(cols) < 8 else 8)
-            r.bold = i == 0 or i - 1 in bold
-            if i == 0:
-                shade = OxmlElement("w:shd")
-                shade.set(qn("w:fill"), "E8EFF6")
-                cell._tc.get_or_add_tcPr().append(shade)
-    if merge:
-        boundaries = [i + 1 for i, v in enumerate(rows) if v[0]] + [len(rows) + 1]
-        for start, end in zip(boundaries, boundaries[1:]):
-            if end - start > 1:
-                for col in [0, 5]:
-                    t.cell(start, col).merge(t.cell(end - 1, col))
-    d.add_paragraph().paragraph_format.line_spacing = Pt(3)
-
-
-def document(blocks):
-    d = Document()
-    s = d.sections[0]
-    s.page_width = Mm(210)
-    s.page_height = Mm(297)
-    s.left_margin = s.right_margin = Mm(19)
-    s.top_margin = s.bottom_margin = Mm(20)
-    d.core_properties.author = "AI-RS-Potency"
-    for name, size in [("Normal", 11), ("Heading 1", 14), ("Heading 2", 12), ("Title", 16)]:
-        st = d.styles[name]
-        st.font.name = "Times New Roman"
-        st.font.size = Pt(size)
-        st.font.color.rgb = RGBColor.from_string("161E29")
-        fonts = st.element.rPr.rFonts
-        for attr in list(fonts.attrib):
-            if "theme" in attr.lower():
-                del fonts.attrib[attr]
-        fonts.set(qn("w:eastAsia"), "宋体")
-        st.paragraph_format.space_after = Pt(5)
-        st.paragraph_format.line_spacing = 1.12
-    for border in d.styles["Title"].element.xpath("./w:pPr/w:pBdr/w:bottom"):
-        border.set(qn("w:val"), "nil")
-    for kind, content in blocks:
-        if kind == "table":
-            table(d, *content)
-        elif kind == "eq":
-            p = d.add_paragraph()
-            p.alignment = 1
-            equation(p)
-        elif kind == "pic":
-            k, b = content
-            p = d.add_paragraph()
-            p.alignment = 1
-            p.paragraph_format.keep_with_next = True
-            im = Image.from_blob(b)
-            w = 116 if k.endswith("stats") else 145 if k in ["one", "reg", "glm"] else 165
-            p.add_run().add_picture(BytesIO(b), width=Mm(min(w, 190 * im.px_width / im.px_height)))
-        elif kind == "pair":
-            for line in content:
-                d.add_paragraph(line).alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-        elif kind in ("head", "sub", "title"):
-            d.add_heading(content, {"head": 1, "sub": 2, "title": 0}[kind])
-        elif kind.startswith("caption"):
-            p = d.add_paragraph(content)
-            p.alignment = 1
-            p.paragraph_format.keep_together = True
-            p.paragraph_format.keep_with_next = kind == "caption"
-        else:
-            d.add_paragraph(content)
-    return d
-
-
 def preview(blocks):
+    """Content proof in the Qt viewer. Only Word determines final pagination."""
     import base64
 
-    content = []
+    content = ['<div style="font-family:Times New Roman,SimSun;font-size:11pt;color:black;">']
     for k, v in blocks:
-        if k == "table":
-            cols, rows, bold = v
+        if k == "format":
+            if v.get("letterhead", True):
+                name, lot = escape(v["project"]), escape(v["lot"])
+                content.append(
+                    f"<center><b>{name} 标准品（批号：{lot}）再标定/再评估报告<br>REFERENCE STANDARD REQUALIFICATION/ RE-EVALUATION REPORT FOR {name} RS (LOT NO. {lot})</b></center><hr>"
+                )
+        elif k in ("table", "stat"):
+            if k == "stat":
+                title, cols, rows = v
+                content.append('<p style="color:#12618a"><b>' + escape(title) + "</b></p>")
+                bold = set()
+            else:
+                cols, rows, bold = v["cols"], v["rows"], v["bold"]
             content.append(
-                '<table width="100%" cellspacing="0" cellpadding="4" border="1" style="border-color:#bacada">'
+                '<table width="100%" cellspacing="0" cellpadding="3" border="'
+                + str(int(k == "table"))
+                + '">'
             )
             for i, row in enumerate([cols] + rows):
-                tag = "th" if i == 0 or i - 1 in bold else "td"
+                tag = "th" if not i or i - 1 in bold else "td"
                 content.append(
                     "<tr>"
                     + "".join(
-                        f"<{tag}>" + escape(str(t)).replace("\n", "<br>") + f"</{tag}>" for t in row
+                        f'<{tag} align="center">' + escape(str(t)).replace("\n", "<br>") + f"</{tag}>"
+                        for t in row
                     )
                     + "</tr>"
                 )
             content.append("</table>")
-        elif k == "pic":
-            content.append(
-                '<p align="center"><img width="530" src="data:image/png;base64,'
-                + base64.b64encode(v[1]).decode()
-                + '"></p>'
-            )
+        elif k == "chart":
+            a, name, it = v
+            for image in it["images"](name):
+                content.append(
+                    '<p align="center"><img width="530" src="data:image/png;base64,'
+                    + base64.b64encode(image).decode()
+                    + '"></p>'
+                )
         else:
             tag = {
-                "head": "h2",
+                "head": "h3",
                 "sub": "h3",
-                "title": "h1",
+                "title": "h2",
                 "caption": "center",
                 "caption2": "center",
                 "eq": "center",
             }.get(k, "p")
             for line in v if k == "pair" else [v]:
                 content.append(
-                    "<" + tag + ">" + escape(line).replace("\n", "<br>") + "</" + tag + ">"
+                    "<"
+                    + tag
+                    + ">"
+                    + escape(line).replace("\n", "<br>").replace("EC50", "EC<sub>50</sub>")
+                    + "</"
+                    + tag
+                    + ">"
                 )
-    return "".join(content)
+    return "".join(content) + "</div>"

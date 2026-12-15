@@ -1,4 +1,4 @@
-"""Standalone PNGs for local preview and Word."""
+"""Standalone PNGs for the preview and analysis bundle."""
 
 import textwrap
 from io import BytesIO

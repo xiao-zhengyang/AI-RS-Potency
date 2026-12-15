@@ -22,8 +22,17 @@ def atomic_file(path):
 
 
 def validate_snapshot(state):
-    if not isinstance(state, dict) or state.get("version") not in ("0.1.0", VERSION):
+    if not isinstance(state, dict) or state.get("version") not in ("0.1.0", "0.2.0", VERSION):
         raise ValueError("无法识别项目版本")
+    if (
+        not isinstance(state.get("letterhead", True), bool)
+        or not isinstance(state.get("section", "1.1"), str)
+        or any(
+            type(state.get(n, 1)) is not int or not 1 <= state.get(n, 1) <= 9999
+            for n in ("first_table", "first_figure")
+        )
+    ):
+        raise ValueError("报告版式设置无效")
     names = (
         "project",
         "lot",

@@ -83,7 +83,15 @@ class GuiTest(unittest.TestCase):
         self.assertEqual(self.errors, [])
         d = Document(out)
         self.assertGreaterEqual(len(d.tables), 3)
-        self.assertGreaterEqual(len(d.inline_shapes), 6)
+        # ANOVA and statistics are native tables now. Every remaining drawing is an Office chart.
+        expected = sum(
+            k in ("fit", "chart", "newchart", "scatter", "ti")
+            for r in new.reviews.values()
+            for k in r["selected"]
+        )
+        self.assertGreaterEqual(expected, 2)
+        self.assertEqual(len(d.inline_shapes), expected)
+        self.assertTrue(all(shape.type.name == "CHART" for shape in d.inline_shapes))
         with ZipFile(out) as z:
             xml = z.read("word/document.xml").decode()
             for word in ["m:oMath", "Review Alpha", "M-Beta", "DEMO-PRT", "演示文件", "w:tblHeader"]:

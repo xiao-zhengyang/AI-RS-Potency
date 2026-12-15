@@ -330,6 +330,28 @@ class Window(W.QMainWindow):
             self.base.append(b)
             if i % 2:
                 g.addWidget(bar(self.base[i - 1], b))
+        self.letterhead = W.QCheckBox("带双语页眉、保密标识和页码")
+        self.letterhead.setChecked(True)
+        self.letterhead.toggled.connect(self.unapprove)
+        g.addWidget(self.letterhead)
+        self.section = line("1.1")
+        self.section.setText("1.1")
+        self.section.setMaximumWidth(62)
+        self.section.textChanged.connect(self.unapprove)
+        self.first_table, self.first_figure = W.QSpinBox(), W.QSpinBox()
+        for number in (self.first_table, self.first_figure):
+            number.setRange(1, 9999)
+            number.valueChanged.connect(self.unapprove)
+        g.addWidget(
+            bar(
+                label("章节"),
+                self.section,
+                label("首表"),
+                self.first_table,
+                label("首图"),
+                self.first_figure,
+            )
+        )
         self.included = label("", "tag")
         g.addWidget(self.included)
         g = group(l, "分析员结论")
@@ -417,7 +439,10 @@ class Window(W.QMainWindow):
         l = self.pane()
         lead = label("内容预览    ·    分页以 Word 为准")
         lead.setWordWrap(False)
-        l.addWidget(bar(label("活性再评估报告", "section"), None, lead))
+        l.addWidget(bar(label("报告内容预览", "section"), None, lead))
+        l.addWidget(
+            label("Word 使用可编辑的文字、公式、表格和图表。此处仅预览内容，分页和字体以 Word 为准。")
+        )
         self.html = W.QTextBrowser()
         self.html.setObjectName("paper")
         self.html.document().setDocumentMargin(19)
@@ -845,6 +870,10 @@ class Window(W.QMainWindow):
                 for name in ["origin", "prev", "end", "unit", "assay", "protocol", "zh", "en"]
             },
             platform=self.platform.currentIndex() == 1,
+            section=self.section.text().strip() or "1.1",
+            first_table=self.first_table.value(),
+            first_figure=self.first_figure.value(),
+            letterhead=self.letterhead.isChecked(),
         )
 
     def analyze(self, stored=None):
@@ -1322,6 +1351,10 @@ class Window(W.QMainWindow):
         self.unit.setText("ng/mL")
         self.assay.setText("ELISA Binding")
         self.platform.setCurrentIndex(0)
+        self.section.setText("1.1")
+        self.first_table.setValue(1)
+        self.first_figure.setValue(1)
+        self.letterhead.setChecked(True)
         self.info.clear()
         self.counts.clear()
         for b in self.base:
@@ -1344,6 +1377,10 @@ class Window(W.QMainWindow):
         for k in ["origin", "prev", "end", "unit", "assay", "protocol", "zh", "en"]:
             getattr(self, k).setText(state[k])
         self.platform.setCurrentIndex(int(state["platform"]))
+        self.section.setText(state.get("section", "1.1"))
+        self.first_table.setValue(state.get("first_table", 1))
+        self.first_figure.setValue(state.get("first_figure", 1))
+        self.letterhead.setChecked(state.get("letterhead", True))
         self.conclusion.setPlainText(state["conclusion"])
         for b, v in zip(self.base, state["base"]):
             b.setChecked(v)
