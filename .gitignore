@@ -18,3 +18,10 @@ _private/
 _deps/
 .ruff_cache/
 .env*
+library-read-*/
+*.jpeg
+*.jpg
+*.pdf
+*.xls*
+*.doc*
+*.log
